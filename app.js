@@ -35,7 +35,15 @@
     msg("Preencha o arquivo config.js com a URL e a chave pública do seu projeto Supabase (veja o README).", true);
     return;
   }
-  const sb = window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_KEY);
+  // usa só https://xxxx.supabase.co, mesmo que a URL tenha barra no fim ou /rest/v1
+  let baseUrl = "";
+  try { baseUrl = new URL(String(C.SUPABASE_URL).trim()).origin; } catch (_) {}
+  if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(baseUrl)) {
+    $("#sub").textContent = "Configuração pendente";
+    msg("A SUPABASE_URL em config.js deve ser só a Project URL, no formato https://xxxx.supabase.co", true);
+    return;
+  }
+  const sb = window.supabase.createClient(baseUrl, String(C.SUPABASE_KEY).trim());
 
   let role = null;            // "owner" | "viewer"
   let viewerName = "";
