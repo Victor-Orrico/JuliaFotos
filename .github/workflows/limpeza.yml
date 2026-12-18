@@ -1,0 +1,20 @@
+name: Limpeza de fotos expiradas
+
+on:
+  schedule:
+    - cron: "17 * * * *" # de hora em hora
+  workflow_dispatch: {}   # permite rodar manualmente pela aba Actions
+
+jobs:
+  limpar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --no-save @supabase/supabase-js@2
+      - run: node scripts/limpeza.mjs
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
