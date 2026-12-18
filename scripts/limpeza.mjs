@@ -3,10 +3,17 @@
 // Supabase ativo, evitando a pausa por inatividade do plano gratuito.
 import { createClient } from "@supabase/supabase-js";
 
-const url = process.env.SUPABASE_URL;
-const key = process.env.SUPABASE_SECRET_KEY;
-if (!url || !key) {
+const rawUrl = (process.env.SUPABASE_URL || "").trim();
+const key = (process.env.SUPABASE_SECRET_KEY || "").trim();
+if (!rawUrl || !key) {
   console.error("Faltam os secrets SUPABASE_URL e/ou SUPABASE_SECRET_KEY no GitHub.");
+  process.exit(1);
+}
+// Aceita a URL com barra no fim ou com /rest/v1: usa só https://xxxx.supabase.co
+let url;
+try { url = new URL(rawUrl).origin; } catch { url = ""; }
+if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(url)) {
+  console.error("O secret SUPABASE_URL deve ser só a Project URL, no formato https://xxxx.supabase.co");
   process.exit(1);
 }
 
