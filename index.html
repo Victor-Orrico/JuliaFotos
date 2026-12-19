@@ -107,31 +107,23 @@ summary{cursor:pointer;font-weight:600;min-height:32px}
             </select></label>
           <label id="untilL" class="hide">Até<input id="until" type="datetime-local"></label>
         </div>
-        <p style="margin:16px 0 8px;font-weight:600;font-size:14px">Quem pode ver</p>
-        <div id="upViewers" class="checks"></div>
         <div class="row" style="margin-top:16px"><button class="pri" id="send" type="submit">Enviar</button></div>
       </form>
+
+      <section class="card">
+        <h2>Link da galeria</h2>
+        <p class="meta" style="margin-top:-6px">Envie este link para quem pode ver as fotos, pelo WhatsApp ou e-mail. Quem tiver o link vê todas as fotos que ainda não expiraram.</p>
+        <p id="glink" class="link" style="margin:10px 0">Carregando…</p>
+        <div class="row">
+          <button class="sm pri" id="gcopy" type="button">Copiar link</button>
+          <button class="sm" id="gnew" type="button">Gerar novo link</button>
+        </div>
+        <p class="meta" style="margin-bottom:0">Gerar um novo link desativa o antigo e tira o acesso de todos que já tinham aberto a galeria.</p>
+      </section>
 
       <section>
         <h2>Suas fotos</h2>
         <div id="ownerGrid" class="grid"></div>
-      </section>
-
-      <section class="card">
-        <h2>Pessoas</h2>
-        <p class="meta" style="margin-top:-6px">Cada pessoa recebe um link secreto. Envie pelo WhatsApp ou e-mail. Quem abrir o link verá a foto com o nome dessa pessoa como marca d'água.</p>
-        <form id="addC" class="form" style="margin:10px 0 6px">
-          <label>Nome<input id="cname" maxlength="80" required placeholder="Ex.: Ana"></label>
-          <label>Aparelhos por link
-            <select id="cmax"><option>1</option><option selected>2</option><option>3</option><option>5</option></select></label>
-          <button type="submit">Adicionar pessoa</button>
-        </form>
-        <div id="contacts"></div>
-      </section>
-
-      <section class="card">
-        <h2>Atividade recente</h2>
-        <div id="activity"></div>
       </section>
     </div>
   </section>
