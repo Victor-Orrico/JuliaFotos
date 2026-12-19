@@ -121,7 +121,7 @@
 
   async function viewer() {
     role = "viewer";
-    $("#sub").textContent = "Estas fotos foram compartilhadas só com você. Por favor, não compartilhe.";
+    $("#sub").textContent = "Estas fotos foram enviadas para você. Por favor, não compartilhe.";
     show("#viewer");
     await loadViewer();
     setInterval(loadViewer, 60000);
