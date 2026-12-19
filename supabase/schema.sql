@@ -1,11 +1,12 @@
 -- =====================================================================
---  Fotos protegidas — estrutura do banco
+--  Fotos protegidas — estrutura do banco (versão 2: um link de galeria)
 --  Cole TUDO no SQL Editor do Supabase e clique em "Run".
---  Pode rodar de novo sem problema (o script é idempotente).
+--  Pode rodar de novo sem problema. Se você já tinha rodado a versão 1,
+--  este script remove as partes antigas (pessoas, aparelhos e registros)
+--  e mantém as fotos que já existem.
 -- =====================================================================
 
--- 1) TROQUE pelo seu e-mail (o mesmo do usuário "dono" que você criar
---    em Authentication > Users).
+-- 1) TROQUE pelo seu e-mail (o mesmo do usuário "dono" em Authentication > Users).
 create table if not exists public.settings (
   id int primary key default 1 check (id = 1),
   owner_email text not null
@@ -14,25 +15,29 @@ insert into public.settings (id, owner_email)
 values (1, 'seu-email@exemplo.com')
 on conflict (id) do update set owner_email = excluded.owner_email;
 
+-- link secreto da galeria
+alter table public.settings
+  add column if not exists gallery_token text default encode(extensions.gen_random_bytes(18), 'hex');
+update public.settings set gallery_token = encode(extensions.gen_random_bytes(18), 'hex') where gallery_token is null;
+alter table public.settings alter column gallery_token set not null;
 
--- 2) Tabelas -----------------------------------------------------------
 
--- Pessoas com quem você compartilha. Cada uma tem um link secreto (token).
-create table if not exists public.contacts (
-  id          uuid primary key default gen_random_uuid(),
-  name        text not null check (length(name) between 1 and 80),
-  token       text not null unique default encode(extensions.gen_random_bytes(18), 'hex'),
-  max_devices int  not null default 2 check (max_devices between 1 and 10),
-  created_at  timestamptz not null default now()
-);
+-- 2) Remove o que era da versão 1 (se existir) --------------------------
+drop policy if exists "fotos: convidado lê após registrar" on storage.objects;
+drop policy if exists "convidado: ver fotos liberadas" on public.photos;
+drop table if exists public.access_log cascade;
+drop table if exists public.photo_viewers cascade;
+drop table if exists public.devices cascade;
+drop table if exists public.contacts cascade;
+drop function if exists public.log_event(uuid, text);
+drop function if exists public.whoami();
+drop function if exists public.claim(text);
+drop function if exists public.recently_opened(text);
+drop function if exists public.can_view(uuid) cascade;
+drop function if exists public.my_contact();
 
--- Aparelhos que já abriram o link de cada pessoa.
-create table if not exists public.devices (
-  user_id    uuid primary key references auth.users (id) on delete cascade,
-  contact_id uuid not null references public.contacts (id) on delete cascade,
-  created_at timestamptz not null default now()
-);
 
+-- 3) Tabelas -------------------------------------------------------------
 create table if not exists public.photos (
   id         uuid primary key default gen_random_uuid(),
   path       text not null unique,
@@ -41,30 +46,14 @@ create table if not exists public.photos (
   expires_at timestamptz
 );
 
--- Quem pode ver cada foto.
-create table if not exists public.photo_viewers (
-  photo_id   uuid not null references public.photos (id) on delete cascade,
-  contact_id uuid not null references public.contacts (id) on delete cascade,
-  primary key (photo_id, contact_id)
+-- aparelhos que abriram o link da galeria
+create table if not exists public.guests (
+  user_id    uuid primary key references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now()
 );
 
--- Registro de acessos e alertas. Guarda nome e legenda para o histórico
--- continuar legível depois que a foto ou a pessoa for apagada.
-create table if not exists public.access_log (
-  id           bigint generated always as identity primary key,
-  photo_id     uuid,
-  caption      text,
-  contact_id   uuid references public.contacts (id) on delete set null,
-  contact_name text,
-  event        text not null check (event in ('abriu', 'print', 'saiu')),
-  at           timestamptz not null default now()
-);
-create index if not exists access_log_photo_idx on public.access_log (photo_id, contact_id, at desc);
-create index if not exists devices_contact_idx on public.devices (contact_id);
 
-
--- 3) Funções ------------------------------------------------------------
-
+-- 4) Funções -------------------------------------------------------------
 create or replace function public.is_owner() returns boolean
 language sql stable security definer set search_path = public as $$
   select coalesce(
@@ -72,133 +61,77 @@ language sql stable security definer set search_path = public as $$
     false)
 $$;
 
-create or replace function public.my_contact() returns uuid
+create or replace function public.is_guest() returns boolean
 language sql stable security definer set search_path = public as $$
-  select contact_id from devices where user_id = auth.uid()
+  select exists (select 1 from guests where user_id = auth.uid())
 $$;
 
-create or replace function public.can_view(p uuid) returns boolean
-language sql stable security definer set search_path = public as $$
-  select exists (
-    select 1
-    from photos ph
-    join photo_viewers v on v.photo_id = ph.id
-    where ph.id = p
-      and v.contact_id = my_contact()
-      and (ph.expires_at is null or ph.expires_at > now()))
-$$;
-
--- O arquivo da foto só é liberado se a pessoa registrou "abriu" há menos de 2 minutos.
-create or replace function public.recently_opened(p_path text) returns boolean
-language sql stable security definer set search_path = public as $$
-  select exists (
-    select 1
-    from photos ph
-    join access_log l on l.photo_id = ph.id
-    where ph.path = p_path
-      and can_view(ph.id)
-      and l.contact_id = my_contact()
-      and l.event = 'abriu'
-      and l.at > now() - interval '2 minutes')
-$$;
-
--- Liga o aparelho (sessão anônima) à pessoa dona do link.
-create or replace function public.claim(p_token text) returns text
+-- Abre o link da galeria: libera este aparelho.
+create or replace function public.open_gallery(p_token text) returns void
 language plpgsql security definer set search_path = public as $$
-declare
-  c contacts;
-  n int;
 begin
   if auth.uid() is null then
     raise exception 'Sessão não encontrada.';
   end if;
-  select * into c from contacts where token = p_token;
-  if not found then
+  if not exists (select 1 from settings where id = 1 and gallery_token = p_token) then
     raise exception 'Este link é inválido ou foi desativado.';
   end if;
-  if exists (select 1 from devices where user_id = auth.uid() and contact_id = c.id) then
-    return c.name;
-  end if;
-  select count(*) into n from devices where contact_id = c.id;
-  if n >= c.max_devices then
-    raise exception 'Este link já foi aberto no número máximo de aparelhos permitido.';
-  end if;
-  insert into devices (user_id, contact_id) values (auth.uid(), c.id)
-  on conflict (user_id) do update set contact_id = excluded.contact_id, created_at = now();
-  return c.name;
+  insert into guests (user_id) values (auth.uid()) on conflict do nothing;
 end
 $$;
 
-create or replace function public.whoami() returns text
-language sql stable security definer set search_path = public as $$
-  select name from contacts where id = my_contact()
-$$;
-
-create or replace function public.log_event(p_photo uuid, p_event text) returns void
-language plpgsql security definer set search_path = public as $$
+-- Só o dono: ler o link atual.
+create or replace function public.gallery_token() returns text
+language plpgsql stable security definer set search_path = public as $$
 begin
-  if p_event not in ('abriu', 'print', 'saiu') then
-    raise exception 'Evento inválido.';
-  end if;
-  if not can_view(p_photo) then
-    raise exception 'Você não tem acesso a esta foto (ou ela expirou).';
-  end if;
-  insert into access_log (photo_id, caption, contact_id, contact_name, event)
-  select ph.id, ph.caption, c.id, c.name, p_event
-  from photos ph, contacts c
-  where ph.id = p_photo and c.id = my_contact();
+  if not is_owner() then raise exception 'Somente o dono.'; end if;
+  return (select gallery_token from settings where id = 1);
 end
 $$;
 
-revoke execute on function public.is_owner(), public.my_contact(), public.can_view(uuid),
-  public.recently_opened(text), public.claim(text), public.whoami(), public.log_event(uuid, text)
-  from public, anon;
-grant execute on function public.is_owner(), public.my_contact(), public.can_view(uuid),
-  public.recently_opened(text), public.claim(text), public.whoami(), public.log_event(uuid, text)
-  to authenticated;
+-- Só o dono: gerar um link novo. O antigo para de funcionar e todos os
+-- aparelhos que já tinham aberto perdem o acesso.
+create or replace function public.new_gallery_link() returns text
+language plpgsql security definer set search_path = public as $$
+declare t text := encode(extensions.gen_random_bytes(18), 'hex');
+begin
+  if not is_owner() then raise exception 'Somente o dono.'; end if;
+  update settings set gallery_token = t where id = 1;
+  delete from guests where true;
+  return t;
+end
+$$;
+
+revoke execute on function public.is_owner(), public.is_guest(), public.open_gallery(text),
+  public.gallery_token(), public.new_gallery_link() from public, anon;
+grant  execute on function public.is_owner(), public.is_guest(), public.open_gallery(text),
+  public.gallery_token(), public.new_gallery_link() to authenticated;
 
 
--- 4) Regras de acesso (Row Level Security) -----------------------------
+-- 5) Permissões de tabela ------------------------------------------------
+grant usage on schema public to authenticated, service_role;
+grant select, insert, update, delete on public.photos to authenticated;
+grant all on all tables    in schema public to service_role;
+grant all on all sequences in schema public to service_role;
 
-alter table public.settings      enable row level security;
-alter table public.contacts      enable row level security;
-alter table public.devices       enable row level security;
-alter table public.photos        enable row level security;
-alter table public.photo_viewers enable row level security;
-alter table public.access_log    enable row level security;
 
-drop policy if exists "dono: contatos" on public.contacts;
-create policy "dono: contatos" on public.contacts
-  for all to authenticated using (is_owner()) with check (is_owner());
-
-drop policy if exists "dono: aparelhos" on public.devices;
-create policy "dono: aparelhos" on public.devices
-  for all to authenticated using (is_owner()) with check (is_owner());
+-- 6) Regras de acesso (Row Level Security) -------------------------------
+alter table public.settings enable row level security;
+alter table public.photos   enable row level security;
+alter table public.guests   enable row level security;
 
 drop policy if exists "dono: fotos" on public.photos;
 create policy "dono: fotos" on public.photos
   for all to authenticated using (is_owner()) with check (is_owner());
 
-drop policy if exists "convidado: ver fotos liberadas" on public.photos;
-create policy "convidado: ver fotos liberadas" on public.photos
-  for select to authenticated using (can_view(id));
-
-drop policy if exists "dono: quem vê" on public.photo_viewers;
-create policy "dono: quem vê" on public.photo_viewers
-  for all to authenticated using (is_owner()) with check (is_owner());
-
-drop policy if exists "dono: ler registros" on public.access_log;
-create policy "dono: ler registros" on public.access_log
-  for select to authenticated using (is_owner());
-
-drop policy if exists "dono: apagar registros" on public.access_log;
-create policy "dono: apagar registros" on public.access_log
-  for delete to authenticated using (is_owner());
--- (settings não tem política: ninguém lê pela API; só as funções acima.)
+drop policy if exists "convidado: fotos válidas" on public.photos;
+create policy "convidado: fotos válidas" on public.photos
+  for select to authenticated
+  using (is_guest() and (expires_at is null or expires_at > now()));
+-- (settings e guests não têm política: só as funções acima mexem nelas.)
 
 
--- 5) Arquivos (bucket privado) -----------------------------------------
-
+-- 7) Arquivos (bucket privado) ------------------------------------------
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('photos', 'photos', false, 10485760, array['image/jpeg', 'image/png', 'image/webp'])
 on conflict (id) do update set public = false;
@@ -209,7 +142,10 @@ create policy "fotos: dono gerencia" on storage.objects
   using (bucket_id = 'photos' and public.is_owner())
   with check (bucket_id = 'photos' and public.is_owner());
 
-drop policy if exists "fotos: convidado lê após registrar" on storage.objects;
-create policy "fotos: convidado lê após registrar" on storage.objects
+drop policy if exists "fotos: convidado com link" on storage.objects;
+create policy "fotos: convidado com link" on storage.objects
   for select to authenticated
-  using (bucket_id = 'photos' and public.recently_opened(name));
+  using (bucket_id = 'photos' and public.is_guest() and exists (
+    select 1 from public.photos ph
+    where ph.path = storage.objects.name
+      and (ph.expires_at is null or ph.expires_at > now())));
